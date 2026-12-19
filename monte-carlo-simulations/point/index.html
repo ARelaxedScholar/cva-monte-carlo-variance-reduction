@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920,height=1080">
+<title>Control variates: one point</title>
+<script src="assets/gsap.min.js"></script>
+<style>
+  * {box-sizing:border-box;}
+  html,body,main {margin:0;width:1920px;height:1080px;background:#F8F7F1;overflow:hidden;}
+  canvas{position:absolute;top:0;left:0;}
+  header{position:absolute;left:168px;right:168px;top:65px;color:#122B36;font-family:Arial,sans-serif;}
+  h1{margin:0;font-size:71px;line-height:1.04;font-weight:700;letter-spacing:-2px;}
+  p{margin:12px 0 0;font-size:34px;color:#455E66;}
+</style>
+</head>
+<body>
+<main id="root" data-composition-id="control-point" data-start="0" data-duration="11.5" data-width="1920" data-height="1080">
+<canvas id="chart" class="clip" data-start="0" data-duration="11.5" data-track-index="0" width="1920" height="1080"></canvas>
+<header><h1>Control variates: one point</h1><p>Use the $100 stock benchmark to adjust one scenario’s exposure contribution.</p></header>
+</main>
+<script src="assets/model.js"></script>
+<script src="assets/control-plots.js"></script>
+</body>
+</html>

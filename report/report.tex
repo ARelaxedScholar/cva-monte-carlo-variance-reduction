@@ -1,0 +1,1012 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=0.9in,top=0.85in,bottom=0.9in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage{titlesec}
+\usepackage[section]{placeins}
+
+% Color palette matching figures
+\definecolor{ink}{HTML}{122B36}
+\definecolor{tealaccent}{HTML}{00766E}
+\definecolor{blueaccent}{HTML}{2A4C8F}
+\definecolor{orangeaccent}{HTML}{B3472C}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blueaccent,
+  citecolor=tealaccent,
+  urlcolor=blueaccent,
+  pdftitle={Monte Carlo Simulation and Variance Reduction for Counterparty Credit Exposure},
+  pdfauthor={Kouakou Jedidiah Ange-Emmanuel}
+}
+
+% Clean section headings with comfortable breathing room
+\titleformat{\section}{\large\bfseries\color{ink}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{ink}}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{16pt plus 3pt minus 2pt}{6pt plus 2pt}
+\titlespacing*{\subsection}{0pt}{12pt plus 2pt minus 1pt}{4pt plus 1pt}
+
+\captionsetup{font=small,labelfont=bf,skip=7pt}
+\linespread{1.12}
+\setlength{\parskip}{6pt plus 1pt minus 1pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{1em}
+\setlength{\textfloatsep}{14pt plus 3pt minus 2pt}
+\setlength{\floatsep}{12pt plus 2pt minus 2pt}
+\setlength{\intextsep}{14pt plus 3pt minus 2pt}
+\setlist{itemsep=4pt, topsep=5pt, leftmargin=1.6em}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.50}
+\renewcommand{\textfraction}{0.10}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\mathrm{Var}}
+\newcommand{\Cov}{\mathrm{Cov}}
+\newcommand{\R}{\mathbb{R}}
+
+\begin{document}
+
+% Academic Header
+\begin{center}
+  {\Large\bfseries\color{ink} Monte Carlo Simulation and Variance Reduction for Counterparty Credit Exposure}\\[6pt]
+  {\normalsize Kouakou Jedidiah Ange-Emmanuel (300314061)}\\[4pt]
+  {\small CSI 4103: Great Algorithms \quad$\cdot$\quad Instructor: Prof.\ Andrej Bogdanov}\\[2pt]
+  {\small University of Ottawa \quad$\cdot$\quad December 18, 2026}
+\end{center}
+\vspace{8pt}
+\hrule height 0.6pt
+\vspace{10pt}
+
+\begin{abstract}
+\noindent
+Estimating Credit Valuation Adjustment (CVA) requires computing expected positive
+portfolio value across $M$ future time dates, a high-dimensional integration
+problem where standard grid-based or nested Monte Carlo simulation scales poorly
+at $\Theta(MNL)$ work. Because plain Monte Carlo error decays as $O(N^{-1/2})$,
+reducing noise through sample count alone demands quadratic computational effort.
+This report presents an algorithmic analysis of two constant-factor
+variance-reduction methods, Antithetic Variates (AV) and Control Variates (CV),
+specifying their exact insertion points inside a multi-date CVA simulation loop,
+their sample and time complexities, and a pilot-split estimator that avoids
+finite-sample regression bias. Using a seasoned forward contract with an exact
+analytical verification benchmark, we walk through a concrete 64-scenario batch by
+hand and evaluate both single-date ($M=1$) and 20-date ($M=20$) CVA grids over
+2,000 to 50,000 independent replications. Pilot-split CV achieves $4.75\times$
+variance reduction ($4.44\times$ work-normalized efficiency) at $M=1$ and
+$9.24\times$ variance reduction ($8.64\times$ work-normalized efficiency at
+$N=512$; $8.19\times$ at $N=2048$) on the $M=20$ CVA grid. We also analyze four
+failure modes: control overcorrection above $2c^\star$, variance inflation by
+$1.81\times$ when AV is applied to a symmetric bilateral exposure, a naive
+non-composability effect in which stacking AV onto unpaired-slope CV nearly
+doubles residual variance ($\rho = +0.951$) because the linear control removes the
+odd component and leaves an almost even convex residual (resolved by \emph{deep}
+pair-regressed AV$\to$CV, which re-fits the slope on even pair averages to reach
+$14.58\times$ VRF / $20.79\times$ WNE at $M=1$ and $37.68\times$ VRF /
+$55.94\times$ WNE at $M=20$), and deep out-of-the-money correlation collapse where
+weak $\rho_{XY}^2$ makes pilot overhead outweigh variance reduction.
+\end{abstract}
+
+\section{Problem Formulation and Unified Notation}
+\label{sec:problem}
+
+No finance background is assumed: every domain term is defined in plain
+mathematical language when it first appears, and all symbols are collected in
+Table~\ref{tab:notation}. Suppose two parties enter a \emph{derivative contract}
+(a financial agreement whose future value depends on the price of an underlying
+asset such as a stock). Because a bilateral derivative is a zero-sum contract, its
+market value $V(t)$ at a future date $t$ lies in $(-\infty, \infty)$: a positive
+value $V(t) > 0$ represents money owed to us, whereas a negative value represents
+money owed to the counterparty. The same contract thus has two values (depending
+on which side of the agreement we are sitting on), and this sign determines who
+owes whom. If the counterparty defaults at time $t$, the surviving party loses a
+fraction $(1 - R)$ of the positive exposure $\max(V(t), 0)$, where $R \in [0, 1)$
+is the recovery rate. Exposure is so defined, as if the value of the contract from
+our perspective is less than or equal to zero, we owe them money and thus do not
+lose anything from their default. Thus, \textbf{Credit Valuation Adjustment (CVA)}
+is the expected value of this counterparty default loss over a contract horizon
+$T$, discounted to its value at time $t_0$ \cite{gregory2015,basel2020}.
+Discretizing $[0, T]$ into $M$ future evaluation dates (commonly called
+\emph{monitoring dates} in the CVA literature) $0 = t_0 < t_1 < \dots < t_M = T$
+with risk-free discount factors
+$D_k = e^{-r t_k}$ (the present value of \$1 in a risk-free bank account with
+guaranteed returns and no default) and interval default probabilities
+$\Delta \mathrm{PD}_k = e^{-\lambda t_{k-1}} - e^{-\lambda t_k}$ (under a constant
+hazard rate $\lambda > 0$ and finally assuming default timing is independent of
+exposure, as is standard in the literature, i.e., no wrong-way risk
+\cite{gregory2015,basel2020}), CVA converts from a continuous integral into a
+weighted sum of expectations:
+\begin{equation}
+  \mathrm{CVA}
+  = (1 - R) \int_{0}^{T} \mathrm{DEE}(t)\, \lambda e^{-\lambda t}\,dt
+  \approx (1 - R) \sum_{k=1}^{M} \Delta \mathrm{PD}_k \, \mathrm{DEE}(t_k),
+  \label{eq:cva}
+\end{equation}
+where $\mathrm{DEE}(t) = \E\!\left[\, e^{-rt} \max(V(t), 0) \,\right]$ is the
+discounted expected exposure at time $t$ (giving
+$\mathrm{DEE}(t_k) = \E\!\left[\, D_k \max(V(t_k), 0) \,\right]$ at each
+evaluation date $t_k$).
+
+From an algorithms perspective, Eq.~\eqref{eq:cva} is a numerical integration
+problem. The exterior is simply a deterministic quadrature as we evaluate at $M$
+fixed evaluation points (no stochasticity yet). Nevertheless, since the summand is the expectation of the
+discounted exposure at time $t_k$, to estimate this we need to sample across $N$
+paths and compute $V(t_k)$ $N$ times to obtain this value. This gives us a
+baseline complexity of $O(MN)$, where the external loop is a deterministic
+quadrature, but the summand is an integral approximated through Monte Carlo
+integration.
+
+The pickle is that for a general portfolio whose future
+value $V(t_k)$ lacks a closed-form formula, estimating $V(t_k)$ along each of those $N$
+outer market paths requires itself an expectation along $L$ inner pricing paths,
+giving \textbf{nested Monte Carlo} complexity $\Theta(MNL)$ \cite{broadie2011}.
+
+Even when $V(t_k)$ is
+evaluated in $O(1)$ per step, the plain Monte Carlo estimator
+$\hat{\mu}_{\mathrm{MC}} = \frac{1}{N}\sum_{i=1}^N Y_i$ has root-mean-square error
+(RMSE) $\sigma_Y / \sqrt{N}$, so cutting error by a factor of 10 requires
+$100\times$ more paths \cite{glasserman2003}.
+
+In production bank CVA engines with
+$M \approx 50\text{--}100$ dates, $N \approx 10^4$ outer scenarios, and expensive
+inner portfolio pricers $L$ \cite{gregory2015,broadie2011}, shrinking the required
+outer sample count $N$ by $5\times$ to $9\times$ cuts multi-hour risk runs by
+the same factor, showing the importance of constant factor reductions here.
+
+Variance reduction methods aim to reduce $\sigma_Y$ while leaving $N$ fixed,
+making them almost free to implement (as long as the right data is available).
+
+\textbf{Benchmark Contract and Exact Verification Oracle.}
+To check every estimator against exact ground truth, we model a \emph{seasoned}
+1-year forward contract on a non-dividend stock with initial price $S_0 = \$100$,
+fixed delivery price $K = \$100$, risk-free rate $r = 0.03$, volatility $\sigma =
+0.20$, and maturity $T = 1$ year. Under the standard lognormal stock-price model
+(geometric Brownian motion, GBM) \cite{black1973,glasserman2003}, the stock price
+at time $t$ driven by $Z \sim \mathcal{N}(0, 1)$ is
+\begin{equation}
+  S_t = S_0 \exp\!\left((r - \tfrac{1}{2}\sigma^2)t + \sigma\sqrt{t}\, Z\right).
+  \label{eq:gbm}
+\end{equation}
+A newly issued forward would set $K = S_0 e^{rT} \approx \$103.05$; setting $K =
+\$100$ models a seasoned contract (a contract that is not new) already slightly
+in the money ($S_t > K$, where positive exposure is nonzero). Its discounted maturity exposure $Y =
+e^{-rT}\max(S_T - K, 0)$ is mathematically identical to a European call payoff, so
+the Black-Scholes formula \cite{black1973} supplies an exact verification value
+$\mu = \E[Y] = \$9.4134$ (Appendix~\ref{app:bs}). On the multi-date grid ($M=20$, Section~\ref{sec:experiments}), each quarterly
+date $t_k = 0.25k$ evaluates spot-settled exposure $V(t_k) = S_{t_k} - K$ (valued
+as if settled immediately at date $t_k$'s prevailing market price $S_{t_k}$),
+giving a strip of quarterly-settling forwards whose exact $\mathrm{DEE}(t_k)$
+equals the Black-Scholes call value at horizon $t_k$. The practical estimators in Section~\ref{sec:algorithms} never call
+Black-Scholes; they use only simulated $(X_i, Y_i)$ pairs and the known mean of
+the discounted stock control $X = e^{-rT} S_T$. That mean follows in two lines
+from the Gaussian moment-generating function $\E[e^{aZ}] = e^{a^2/2}$:
+\begin{equation}
+  \E[X] = \E\!\left[e^{-rT} S_0 \exp\!\left((r - \tfrac{1}{2}\sigma^2)T + \sigma\sqrt{T}\,Z\right)\right]
+        = S_0 e^{-\frac{1}{2}\sigma^2 T} \E\!\left[e^{\sigma\sqrt{T}\,Z}\right]
+        = S_0 e^{-\frac{1}{2}\sigma^2 T} e^{+\frac{1}{2}\sigma^2 T} = S_0.
+  \label{eq:mgf}
+\end{equation}
+The same identity yields $\E[e^{-r t_k} S_{t_k}] = S_0$ at every date $t_k$ on a
+multi-date grid, known as the martingale (or no-arbitrage) property.
+Table~\ref{tab:notation} fixes one consistent notation used throughout this report ($c$, $c^\star$, and $\hat{c}$ always denote the control
+multiplier).
+
+\begin{table}[!htbp]
+\centering
+\caption{Unified notation used across algorithms, worked calculations, and
+  benchmarks.}
+\label{tab:notation}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}ll@{\quad}ll@{}}
+\toprule
+Symbol & Meaning & Symbol & Meaning \\
+\midrule
+$S_0, K$ & Initial price (\$100), delivery strike (\$100) & $X_i$ & Control variate $e^{-rT} S_{T,i}$ with $\E[X_i] = S_0$ \\
+$r, \sigma, T$ & Risk-free rate ($0.03$), vol ($0.20$), maturity ($1$) & $Y_i$ & Target payoff $e^{-rT}\max(S_{T,i}-K, 0)$ \\
+$M, N$ & Evaluation dates, total payoff evaluations & $c, c^\star, \hat{c}$ & Multiplier, oracle $\Cov(X,Y)/\Var(X)$, pilot slope \\
+$N_0, N_1$ & Pilot paths and independent estimation paths & $Y_i^{\mathrm{CV}}$ & Adjusted sample $Y_i - \hat{c}(X_i - S_0)$ \\
+$R, \lambda$ & Recovery rate ($0.40$), hazard rate ($0.02$) & $\mathrm{VRF}, \mathrm{WNE}$ & Variance reduction factor, work-normalized eff. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Algorithms, Loop Insertion Points, and Complexity}
+\label{sec:algorithms}
+
+Both variance-reduction techniques modify a standard Monte Carlo CVA simulator and
+retain its $\Theta(MN)$ asymptotic time complexity \cite{glasserman2003,owen2013}.
+What they change, under the right conditions, is the variance associated with
+the resulting estimator.
+Algorithm~\ref{alg:cva} shows the unified multi-date CVA loop (evaluating
+spot-settled $V(t_k) = S_{t_k} - K$ at each date $t_k$) and marks the exact two
+locations where each technique enters:
+
+\begin{itemize}
+  \item \textbf{Insertion Point A (Antithetic Sampling).} Instead of drawing $N$
+    independent Gaussian paths, we draw $N/2$ paths $\mathbf{Z}_j \in \R^M$ using
+    paired Box-Muller (retaining both $\cos$ and $\sin$ outputs so zero uniforms
+    are wasted) and evaluate each path alongside its negated mirror
+    $-\mathbf{Z}_j$. The total number of payoff evaluations remains $N$, whereas
+    Gaussian generation drops by half. For a pair $(Y(Z), Y(-Z))$, the variance of
+    the pair average $\tfrac{1}{2}(Y(Z) + Y(-Z))$ is $\tfrac{1}{2}\Var(Y)(1 +
+    \rho_{\mathrm{anti}})$, where $\rho_{\mathrm{anti}} = \Cov(Y(Z), Y(-Z)) /
+    \Var(Y)$. Over $N/2$ pairs ($N$ evaluations), the variance ratio relative to
+    plain MC is $1 + \rho_{\mathrm{anti}}$, giving a theoretical speedup of $1/(1
+    + \rho_{\mathrm{anti}})$ whenever $\rho_{\mathrm{anti}} < 0$
+    \cite{glasserman2003}.
+  \item \textbf{Insertion Point B (Control Variates).} Along the same simulated
+    stock path $S_{t_k,i}$, we already have the discounted stock $X_{k,i} = D_k
+    S_{t_k,i}$ at zero extra path-simulation cost, and Eq.~\eqref{eq:mgf}
+    guarantees $\E[X_{k,i}] = S_0$. Equivalently, we can view this through
+    ordinary least squares (OLS) regression: regressing $Y_k$ on the centered
+    control $(X_k - S_0)$ fits $Y_k = \beta_0 + c_k(X_k - S_0) + \varepsilon_k$.
+    Because centering gives $\E[X_k - S_0] = 0$, the intercept $\beta_0 =
+    \E[Y_k]$ equals our target mean, and our attention goes directly to the
+    fitted intercept $\hat{\beta}_0 = \bar{Y}_k - c_k(\bar{X}_k - S_0)$. For any
+    fixed slope $c_k$, this adjusted estimator is unbiased with variance
+  \begin{equation}
+    \Var\!\left(Y_k - c_k(X_k - S_0)\right) = \Var(Y_k) - 2c_k\Cov(X_k, Y_k) + c_k^2 \Var(X_k).
+    \label{eq:cv_var}
+  \end{equation}
+  Minimizing Eq.~\eqref{eq:cv_var} over $c_k$ recovers the OLS slope $c_k^\star =
+  \Cov(X_k, Y_k)/\Var(X_k)$ and leaves the unexplained variance fraction
+  $1 - \rho_{X_k Y_k}^2$ (Appendix~\ref{app:cv}) \cite{glasserman2003,owen2013}.
+  Because the true slope $c_k^\star$ is unknown\footnote{If we knew
+  $\Cov(X_k, Y_k)$ in closed form, we would already know the joint distribution
+  of $Y_k$.}, Algorithm~\ref{alg:cva} estimates $\hat{c}_k$ on a separate pilot
+  batch (Algorithm~\ref{alg:pilot}) so that slope estimation never shares data
+  with the final mean estimate (justified below).
+\end{itemize}
+
+\begin{algorithm}[!htbp]
+\caption{Multi-Date CVA Monte Carlo with Annotated Variance-Reduction Insertion
+  Points}
+\label{alg:cva}
+\small
+\begin{algorithmic}[1]
+\Require Grid $t_1,\dots,t_M$ ($\Delta t = t_k - t_{k-1}$), even budget $N \ge 32$, $R$, $\lambda$, $\text{mode} \in \{\mathrm{Plain}, \mathrm{AV}, \mathrm{CV}, \mathrm{AV+CV}\}$
+\Ensure Estimated $\widehat{\mathrm{CVA}}$
+\State Precompute $D_k \gets e^{-r t_k}$ and $w_k \gets (1 - R)(e^{-\lambda t_{k-1}} - e^{-\lambda t_k})$ for $k = 1,\dots,M$
+\If{$\text{mode} \in \{\mathrm{CV}, \mathrm{AV+CV}\}$}
+  \State Set $N_0 \gets \max(16,\, 2\lceil 0.05 N \rceil)$ and $N_1 \gets N - N_0$ \Comment{$\approx 10\%$ pilot (even, $\ge 16$); e.g., $52 + 460 = 512$}
+  \State Run Algorithm~\ref{alg:pilot} on $N_0$ independent pilot paths to obtain slopes $\hat{c}_1,\dots,\hat{c}_M$
+\Else
+  \State Set $\hat{c}_k \gets 0$ for all $k$, and $N_1 \gets N$
+\EndIf
+\State Initialize accumulators $\Sigma_Y[1..M] \gets 0$ and $\Sigma_X[1..M] \gets 0$
+\State \textbf{[Insertion Point A: Antithetic Sampling]} If $\text{mode} \in \{\mathrm{AV}, \mathrm{AV+CV}\}$, loop $j = 1,\dots,N_1/2$ and evaluate both $+\mathbf{Z}_j$ and $-\mathbf{Z}_j$; otherwise loop $i = 1,\dots,N_1$ with independent $\mathbf{Z}_i \sim \mathcal{N}(0, I_M)$
+\For{each evaluated shock vector $\mathbf{z} = (z_1,\dots,z_M)$}
+  \State $S \gets S_0$
+  \For{$k = 1$ to $M$}
+    \State $S \gets S \cdot \exp\!\left((r - \tfrac{1}{2}\sigma^2)\Delta t + \sigma\sqrt{\Delta t}\, z_k\right)$
+    \State $\Sigma_Y[k] \gets \Sigma_Y[k] + D_k \max(S - K, 0)$; \quad if $\text{mode} \in \{\mathrm{CV}, \mathrm{AV+CV}\}$, $\Sigma_X[k] \gets \Sigma_X[k] + D_k S$
+  \EndFor
+\EndFor
+\State \textbf{[Insertion Point B: Control Variates]} For $k = 1,\dots,M$, set $\widehat{\mathrm{DEE}}_k \gets \frac{\Sigma_Y[k]}{N_1} - \hat{c}_k\!\left(\frac{\Sigma_X[k]}{N_1} - S_0\right)$
+\State \Return $\sum_{k=1}^{M} w_k \, \widehat{\mathrm{DEE}}_k$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[!htbp]
+\caption{Pilot-Split Control Slope Estimator (Zero Finite-Sample Bias)}
+\label{alg:pilot}
+\small
+\begin{algorithmic}[1]
+\Require Pilot budget $N_0 \ge 2$, grid size $M$
+\Ensure Estimated slopes $\hat{c}_1,\dots,\hat{c}_M$ independent of the main estimation batch
+\State Simulate $N_0$ independent paths, recording $(X_{k,i}, Y_{k,i})$ for $i = 1,\dots,N_0$ and $k = 1,\dots,M$
+\For{$k = 1$ to $M$}
+  \State $\bar{X}_k^{(0)} \gets \frac{1}{N_0}\sum_{i=1}^{N_0} X_{k,i}$; \quad $\bar{Y}_k^{(0)} \gets \frac{1}{N_0}\sum_{i=1}^{N_0} Y_{k,i}$
+  \State $\mathrm{numer} \gets \sum_{i=1}^{N_0}(X_{k,i} - \bar{X}_k^{(0)})(Y_{k,i} - \bar{Y}_k^{(0)})$; \quad $\mathrm{denom} \gets \sum_{i=1}^{N_0}(X_{k,i} - \bar{X}_k^{(0)})^2$
+  \State $\hat{c}_k \gets \mathrm{numer} / \mathrm{denom}$ if $\mathrm{denom} > 0$ else $0$
+\EndFor
+\State \Return $(\hat{c}_1,\dots,\hat{c}_M)$
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Why Pilot-Split Instead of Same-Batch OLS?}
+Because the optimal slope $c_k^\star$ is unknown, it must be estimated from
+simulated paths. A natural temptation is to compute the OLS slope
+$\hat{c}_{\mathrm{OLS}}$ on the \emph{same} $N$ paths used to form
+$\bar{Y}$ and $\bar{X}$. For a nonlinear, convex payoff like $\max(S_T - K, 0)$,
+however, that data reuse creates bias (much like train/test leakage): in any
+batch where simulated stock prices happen to run high ($\bar{X} > S_0$), more
+paths land in the steep $S_T > K$ region and inflate the fitted slope
+$\hat{c}_{\mathrm{OLS}}$; in batches where $\bar{X} < S_0$, more paths hit the
+flat zero region and shrink $\hat{c}_{\mathrm{OLS}}$. Because
+$\hat{c}_{\mathrm{OLS}}$ and $\bar{X}$ move together
+($\Cov(\hat{c}_{\mathrm{OLS}}, \bar{X}) > 0$), the correction term
+$-\hat{c}_{\mathrm{OLS}}(\bar{X} - S_0)$ subtracts too much when $\bar{X} > S_0$
+and adds too little when $\bar{X} < S_0$, producing a systematic $O(1/N)$
+downward bias $\E[\hat{\mu}_{\mathrm{OLS}}] - \mu =\allowbreak
+-\Cov(\hat{c}_{\mathrm{OLS}}, \bar{X}) \neq 0$ (proved in Appendix~\ref{app:bias})
+\cite{glasserman2003,owen2013}. Algorithm~\ref{alg:pilot} eliminates this
+dependence by spending roughly $10\%$ of the budget ($N_0 = \max(16, 2\lceil 0.05
+N \rceil)$, rounded up to an even integer so antithetic pairs stay balanced) on a
+separate pilot batch to estimate $\hat{c}_k$, and evaluating the mean on the
+remaining $N_1 = N - N_0$ independent paths (keeping total evaluations equal to
+$N$, with even $N_1 \ge 16$ for all even $N \ge 32$). Because $\hat{c}_k$ is now
+independent of $\bar{X}_k$, conditioning on the pilot batch gives
+$\E[\hat{c}_k(\bar{X}_k - S_0)] =\allowbreak \E[\hat{c}_k]\,\E[\bar{X}_k - S_0] = 0$, so
+Pilot-Split CV is \textbf{strictly unbiased} for every $N_1 \ge 1$.
+
+\textbf{Complexity.}
+For $M$ dates and $N$ total path evaluations, Plain MC, AV, and Pilot-Split CV all
+run in $\Theta(MN)$ time. Storing the pilot pairs $(X_{k,i}, Y_{k,i})$ in
+Algorithm~\ref{alg:pilot}'s two-pass form takes $\Theta(N_0 M)$ space, which
+reduces to $O(M)$ working memory when replaced by Welford's one-pass online
+covariance update. In a nested CVA engine with $L$ inner pricing paths per node,
+the cost is $\Theta(MNL)$ \cite{broadie2011}, and a variance reduction factor
+$\mathrm{VRF}$ cuts the outer budget $N$ by $\mathrm{VRF}$ for a target accuracy
+$\varepsilon$, reducing total work to $\Theta(ML\,\sigma_Y^2 / (\varepsilon^2
+\cdot \mathrm{VRF}))$.
+
+\section{Concrete Worked Example of Control Variates}
+\label{sec:worked}
+
+To show the control-variate arithmetic step by step, Table~\ref{tab:worked} traces
+five individual scenarios and the 64-scenario batch average from a deterministic
+run (\texttt{seed=353092}, matching the 64-scenario batch shown in our December 2
+presentation). Before touching this batch, an independent 64-path pilot run
+estimates $\hat{c} = 0.6816$ (compared with the exact analytical slope $c^\star =
+0.6369$). Each scenario draws a standard normal shock $Z_i$, evolves $S_{T,i}$ via
+Eq.~\eqref{eq:gbm}, computes the discounted stock $X_i = e^{-0.03}S_{T,i}$ and
+exposure $Y_i = e^{-0.03}\max(S_{T,i}-100, 0)$, and applies the vertical
+adjustment $Y_i^{\mathrm{CV}} = Y_i - \hat{c}(X_i - 100)$.
+
+\begin{table}[!htbp]
+\centering
+\caption{Worked calculation on 5 scenarios and the full $N=64$
+  batch (\texttt{seed=353092}, pilot slope $\hat{c} = 0.6816$, exact
+  $\E[X]=\$100.00$, exact $\E[Y]=\$9.41$). All values are computed in full
+  precision and rounded to two decimals.}
+\label{tab:worked}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Scenario & Shock $Z_i$ & $S_{T,i}$ (\$) & $X_i$ (\$) & $X_i - 100$ (\$) & Raw $Y_i$ (\$) & $\hat{c}(X_i - 100)$ (\$) & $Y_i^{\mathrm{CV}}$ (\$) \\
+\midrule
+\#30 (high $+Z$) & $+2.318$ & 160.59 & 155.84 & $+55.84$ & 58.80 & $+38.06$ & 20.73 \\
+\#45 (mid $+Z$)  & $+0.760$ & 117.58 & 114.11 & $+14.11$ & 17.06 & $+9.62$ & 7.45 \\
+\#57 (near strike) & $+0.159$ & 104.28 & 101.20 & $+1.20$ & 4.15 & $+0.82$ & 3.34 \\
+\#14 (mild $-Z$) & $-0.199$ & 97.06 & 94.19 & $-5.81$ & 0.00 & $-3.96$ & 3.96 \\
+\#50 (deep $-Z$) & $-1.579$ & 73.65 & 71.47 & $-28.53$ & 0.00 & $-19.45$ & 19.45 \\
+\midrule
+\textbf{Batch Mean ($N=64$)} & & & \textbf{104.00} & \textbf{$+$4.00} & \textbf{12.00} & \textbf{$+$2.73} & \textbf{9.27} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.96\linewidth]{fig1_worked_cv.pdf}
+  \caption{Static worked example on the 64-scenario batch (\texttt{seed=353092}).
+    (a) Raw scenarios $(X_i, Y_i)$ have high spread ($\mathrm{SD}=\$15.68$) and an
+    upward-biased sample mean ($\$104.00, \$12.00$); Scenario~\#30 drops
+    vertically from $\$58.80$ to $\$20.73$. (b) After subtracting $\hat{c}(X_i -
+    100)$, points collapse into a tight V-shaped band ($\mathrm{SD}=\$5.42$)
+    centered near the exact truth $\$9.41$.}
+  \label{fig:worked}
+\end{figure}
+
+Every row in Table~\ref{tab:worked} can be checked directly. In Scenario~\#30, a
+large upward shock ($Z_{30} = +2.318$) pushes $X_{30}$ to $\$155.84$, which is
+$+\$55.84$ above its known mean $\$100$. Subtracting $0.6816 \times 55.84 =
+\$38.06$ pulls $Y_{30}$ down from $\$58.80$ to $\$20.73$ (from unrounded $\$58.796
+- \$38.062 = \$20.733$). In Scenario~\#14, a negative shock yields zero raw
+exposure ($Y_{14} = \$0.00$), while $X_{14}$ sits $\$5.81$ below $\$100$;
+subtracting a negative correction lifts $Y_{14}^{\mathrm{CV}}$ to $+\$3.96$.
+Because the adjustment is linear, averaging the 64 adjusted values equals
+adjusting the batch average directly:
+\[
+  \bar{Y}^{\mathrm{CV}} = \bar{Y} - \hat{c}(\bar{X} - 100) = 12.00 - 0.6816 \times (104.00 - 100) = 12.00 - 2.73 = \$9.27.
+\]
+By chance, this 64-scenario batch drew too many high shocks ($\bar{X} = \$104.00$
+instead of $\$100.00$), inflating the plain MC estimate to $\$12.00$ (error
+$+\$2.59$). Because $X$ reveals that the batch ran $\$4.00$ hot, the control
+variate removes $\$2.73$ of noise, cutting the error to $-\$0.14$ and shrinking
+the within-batch standard deviation from $\$15.68$ to $\$5.42$
+(Figure~\ref{fig:worked}). Using the exact oracle slope $c^\star = 0.6369$ on the
+same batch gives $12.00 - 0.6369 \times 4.00 = \$9.45$ (error $+\$0.04$), matching
+the value shown on the presentation slides.
+
+\section{Experimental Evaluation}
+\label{sec:experiments}
+
+All experiments were run in Python/NumPy using paired Box-Muller normals on $(0,
+1] \times [0, 1)$ with independent macro-replications at every sample budget (no
+correlated cumulative prefixes). Plain MC and AV only compute the exposure $Y$
+(skipping the unused control arrays $X$), and wall-clock runtimes are measured as
+the median of 9 alternating rounds after warmup and garbage collection. We report
+RMSE, Variance Reduction Factor
+$\mathrm{VRF} = \Var(\hat{\mu}_{\mathrm{MC}}) / \Var(\hat{\mu}_{\text{method}})$, and
+Work-Normalized Efficiency $\mathrm{WNE} = (\Var_{\mathrm{MC}} \cdot
+T_{\mathrm{MC}}) / (\Var_{\text{method}} \cdot T_{\text{method}})$, where $T$
+is median wall-clock time per 1,000 runs.
+
+\textbf{Experiment 1: Single-Date Verification ($M=1$).}
+For the baseline 1-year forward ($S_0 = K = 100$, $r=0.03$, $\sigma=0.20$, $T=1$),
+exact analytical moments are $\E[Y] = \$9.4134$, $\Var(Y) = 199.117$, $\Var(X) =
+408.108$, $\Cov(X, Y) = 259.908$, $c^\star = 0.63686$, and $\rho_{XY}^2 = 0.8313$,
+predicting an Oracle CV VRF of $1/(1 - 0.8313) = 5.93\times$. High-precision
+numerical quadrature gives $\rho_{\mathrm{anti}} = -0.4449$, predicting an AV VRF
+of $1/(1 - 0.4449) = 1.80\times$.
+
+Table~\ref{tab:exp1} and Figure~\ref{fig:conv}(a) confirm these predictions across
+$N \in \{64, 128, 256, 512, 1024, 2048\}$ over $R = 4{,}000$ independent runs per
+budget. All methods follow the $O(N^{-1/2})$ slope, separated by constant vertical
+shifts. At $N=512$, Pilot-Split CV ($N_0=52$, $N_1=460$, total $512$) reaches
+$4.75\times$ VRF and $4.44\times$ WNE, capturing 80\% of the $5.93\times$
+theoretical oracle ceiling ($5.76\times$ empirical at $N=512$) with zero
+analytical knowledge. Sensitivity tests at $N=512$ ($R = 20{,}000$ independent
+runs) across pilot fractions $5\%, 10\%, 15\%, 20\%, 30\%$ yield VRFs of
+$5.05\times, 5.13\times, 4.83\times, 4.65\times, 4.05\times$, showing a flat
+optimum around $10\%$. Antithetic Variates achieves $1.84\times$ VRF, and because
+it generates half as many Gaussians ($9.68\,$ms vs.\ $15.66\,$ms per 1,000 runs),
+its WNE climbs to $2.97\times$. Combining AV and Pilot-Split CV drops VRF from
+$4.75\times$ down to $2.73\times$ (and Oracle AV+CV drops from $5.76\times$ to
+$3.00\times$). Section~\ref{sec:failure} explains this non-composability
+mathematically.
+
+\begin{table}[!htbp]
+\centering
+\caption{Experiment 1 ($M=1$, $R=4{,}000$ independent runs per budget) and
+  Experiment 2 ($M=20$ quarterly CVA grid, $R=2{,}000$ runs, exact $\mathrm{CVA} =
+  \$0.8949$). Total evaluations equal $N$ for every estimator.}
+\label{tab:exp1}
+\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+ & \multicolumn{2}{c}{$M=1,\; N=64$} & \multicolumn{3}{c}{$M=1,\; N=512$} & \multicolumn{3}{c}{$M=20\text{ CVA},\; N=512$} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+Method & RMSE & VRF & RMSE & VRF & WNE & RMSE & VRF & WNE \\
+\midrule
+Plain MC & \$1.7484 & $1.00\times$ & \$0.6199 & $1.00\times$ & $1.00\times$ & \$0.05172 & $1.00\times$ & $1.00\times$ \\
+Antithetic (AV) & \$1.3152 & $1.77\times$ & \$0.4573 & $1.84\times$ & $2.97\times$ & \$0.03668 & $1.99\times$ & $2.86\times$ \\
+AV + CV (Pilot-Split) & \$1.1757 & $2.21\times$ & \$0.3751 & $2.73\times$ & $3.77\times$ & \$0.02225 & $5.40\times$ & $6.61\times$ \\
+CV (Pilot-Split) & \$0.9089 & $3.71\times$ & \$0.2843 & $4.75\times$ & $4.44\times$ & \$0.01703 & $9.24\times$ & $8.64\times$ \\
+CV (Same-Batch OLS) & \$0.7590 & $5.50\times$ & \$0.2611 & $5.66\times$ & -- & -- & -- & -- \\
+CV (Oracle $c^\star$) & \$0.7157 & $5.97\times$ & \$0.2583 & $5.76\times$ & $5.00\times$ & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.96\linewidth]{fig2_convergence_efficiency.pdf}
+  \caption{Empirical convergence and wall-clock efficiency. (a) Log-log RMSE vs.\
+    total evaluations $N$ at $M=1$ confirms $O(N^{-1/2})$ decay with Pilot-Split
+    CV tracking near Oracle $c^\star$ and outperforming AV+CV. (b) Work-normalized
+    efficiency at $N=512$ rises from $4.44\times$ ($M=1$) to $8.64\times$ ($M=20$
+    CVA) for Pilot-Split CV.}
+  \label{fig:conv}
+\end{figure}
+
+\textbf{Small-$N$ Bias Verification ($R = 50{,}000$).} To quantify the
+finite-sample bias of same-batch OLS against Pilot-Split CV, we ran $50{,}000$
+independent replications at $N \in \{16, 32, 64\}$ with splits $(N_0, N_1) =
+\allowbreak (8, 8), \allowbreak (8, 24), \allowbreak (16, 48)$. Same-batch OLS
+exhibits a large negative bias that halves as $O(1/N)$: $-\$0.5169$ ($z = -70.6$)
+at $N=16$, $-\$0.2398$ ($z = -49.3$) at $N=32$, and $-\$0.1258$ ($z = -37.6$) at
+$N=64$. Pilot-Split CV exhibits zero statistically detectable bias at all three
+budgets: $+\$0.0014$ ($z = +0.12$), $-\$0.0045$ ($z = -0.71$), and $+\$0.0019$ ($z
+= +0.45$). Same-batch OLS trades this bias for lower small-$N$ RMSE (in this
+$R=50{,}000$ run, $\$0.7591$ vs.\ $\$0.9211$ at $N=64$, consistent with
+Table~\ref{tab:exp1}'s $R=4{,}000$ row), a gap that narrows by $N \ge 512$. This
+may beg the question of why not abandon unbiasedness at all. Whenever estimates
+are aggregated across parallel batches, counterparties, or nested inner loops of
+size $L$, random variance averages out as $O(1/\sqrt{B})$, whereas a systematic
+negative bias never cancels and consistently understates CVA risk capital
+(invalidating confidence intervals). That said, considering the large sample
+sizes $N$ over which CVA is computed in a banking context, same-batch OLS will
+often be used as the $O(1/N)$ bias then becomes negligible.
+
+\textbf{Experiment 2: Multi-Date CVA Grid ($M=20$).}
+We simulate full 20-step GBM paths over quarterly dates $t_k = 0.25k$ ($T = 5$
+years, $R = 0.40$, $\lambda = 0.02$), where each date evaluates spot-settled
+exposure $V(t_k) = S_{t_k} - K$ with $K = \$100$ (settled immediately at date
+$t_k$'s stock price $S_{t_k}$, giving a strip of quarterly-settling forwards whose
+exact $\mathrm{DEE}(t_k)$ equals the Black-Scholes call value at horizon $t_k$; a
+single 5-year forward settling only at $T=5$ replaces $K$ at $t_k$ with its
+discounted value $Ke^{-r(T - t_k)}$). Exact ground-truth CVA equals $\$0.89487$. At
+$N=512$ ($R=2{,}000$ runs; Table~\ref{tab:exp1} and Figure~\ref{fig:conv}(b)),
+Pilot-Split CV using per-date slopes $\hat{c}_k$ cuts RMSE from $\$0.05172$ to
+$\$0.01703$, achieving $9.24\times$ VRF and $8.64\times$ WNE ($528.1\,$ms vs.\
+$493.7\,$ms per 1,000 runs). At $N=2048$, Pilot-Split CV reaches $9.18\times$ VRF
+and $8.19\times$ WNE ($2255.7\,$ms vs.\ $2012.4\,$ms), while AV reaches
+$2.00\times$ VRF and $3.37\times$ WNE ($1196.2\,$ms). Control variates perform
+even better on the 5-year CVA grid than at $T=1$ because positive drift ($r=3\%$)
+moves later dates further into the money, strengthening linear correlation between
+$Y_k$ and $X_k$.
+
+\section{Strengths, Weaknesses, and Failure Modes}
+\label{sec:failure}
+
+Every variance-reduction method relies on structural assumptions that can break
+and inflate variance above plain Monte Carlo. In Experiment~3, we stress-test the
+modular design of Algorithm~\ref{alg:cva} across four regimes where those
+assumptions fail (summarized in Figure~\ref{fig:fail} and
+Table~\ref{tab:compare}), including deep out-of-the-money ($K \gg S_0$, where
+$S_T > K$ is a rare upper-tail event) correlation collapse, and show how
+diagnosing the modular AV+CV drop leads directly to the pair-regressed
+composition.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{fig3_failure_modes.pdf}
+  \caption{Empirical failure modes. (a) Control variance ratio $V(c)/V(0)$ matches
+    the exact parabola, crossing break-even at $2c^\star = 1.274$ and degrading
+    above it. (b) At $N=512$, AV inflates variance to $1.81\times$ on a symmetric
+    bilateral exposure, Pilot-Split CV degrades to $1.12\times$ in the
+    out-of-the-money ($K=150$) rare-event regime, and stacking AV onto CV hurts on
+    the standard forward.}
+  \label{fig:fail}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{Control Overcorrection ($c > 2c^\star$).} From
+    Eq.~\eqref{eq:cv_var}, $V(c)/V(0) = 1 - 2c\,\Cov(X,Y)/\Var(Y) +
+    c^2\Var(X)/\Var(Y) < 1$ holds if and only if $0 < c < 2c^\star$ (for $c^\star
+    > 0$). Figure~\ref{fig:fail}(a) shows exact and empirical ($N=64$) variance
+    ratios across $c \in [0, 1.6]$: variance reaches its minimum $0.169$ at
+    $c^\star = 0.637$, returns to $1.00$ at $2c^\star = 1.274$, and exceeds
+    $2.0\times$ by $c = 1.60$. Estimating $\hat{c}$ from a pilot prevents naive
+    hand-chosen multipliers (such as $c=1$ on a low-correlation payoff) from
+    crossing $2c^\star$.
+  \item \textbf{Non-Monotone Payoffs Breaking Antithetic Variates.} AV requires
+    negative pair correlation $\rho_{\mathrm{anti}} < 0$, guaranteed for monotone
+    functions of $Z$ \cite{glasserman2003}. On a symmetric bilateral exposure
+    magnitude $Y_{\mathrm{sym}} = e^{-rT}|S_T - K|$ at $S_0 = K = 100$ (a V-shaped
+    symmetric payoff around $K$), both $+Z$ and $-Z$ produce large payoffs
+    simultaneously, giving exact $\rho_{\mathrm{anti}} = +0.7974$. AV therefore
+    inflates variance to $1.80\times$ exact ($1.81\times$ empirical at $N=512$;
+    Figure~\ref{fig:fail}(b)).
+  \item \textbf{Naive vs.\ Deep Composability of AV + CV on Convex Exposures.} At
+    a fixed budget of $N$ evaluations, AV cuts independent draws in half (only
+    $N/2$ random draws $Z_j$, each paired with $-Z_j$): it helps when $+Z$ and
+    $-Z$ produce opposite outcomes that cancel, and hurts when they produce
+    matching outcomes that waste the mirror evaluation. Before CV
+    (Table~\ref{tab:worked}, Figure~\ref{fig:worked}(a)), a large $+Z$ gives high
+    exposure ($\$58.80$) while a large $-Z$ gives zero ($\$0.00$), so AV helps.
+    After CV subtracts the straight line $c^\star(X(Z) - S_0)$, the hockey stick
+    tilts into a symmetric V-shape (Figure~\ref{fig:worked}(b)): now \emph{both}
+    $+Z$ ($\$20.73$) and $-Z$ ($\$19.45$) land high on the two arms of the V,
+    while $Z \approx 0$ lands low ($\$3.34$). Under \emph{naive} composition
+    (reusing the unpaired single-path slope $c^\star$ or $\hat{c}$ from
+    Algorithm~\ref{alg:pilot}), CV$\to$AV and AV$\to$CV commute algebraically, and
+    the mirror path repeats nearly the same value, nearly doubling residual
+    variance ($1.95\times$). Formally, decomposing $h(Z) = Y(Z) - c^\star(X(Z) -
+    S_0)$ into its symmetric (even, $h_{\mathrm{even}}(-z) = h_{\mathrm{even}}(z)$)
+    and antisymmetric (odd, $h_{\mathrm{odd}}(-z) = -h_{\mathrm{odd}}(z)$) parts
+    (Appendix~\ref{app:evenodd}) gives $\Cov(h(Z), h(-Z)) = \Var(h_{\mathrm{even}})
+    - \Var(h_{\mathrm{odd}})$ \cite{owen2013}. Here $\rho(h(Z), h(-Z)) = +0.9512$,
+    cutting Oracle CV VRF from $5.93\times$ to $3.04\times$ (and Pilot-Split CV
+    from $4.75\times$ to $2.73\times$). This failure is neither universal (AV+CV
+    still helps if $h$ remains mostly odd, e.g., $h(Z) \approx Z^3$) nor
+    irreversible. Investigating why our modular unpaired-slope AV+CV underperformed
+    standalone CV led us to the standard pair-regressed (\emph{deep}) composition
+    \cite{glasserman2003,owen2013}: pairing paths \emph{first} into $(\tilde{X},
+    \tilde{Y}) = \tfrac{1}{2}(X(Z) + X(-Z),\, Y(Z) + Y(-Z))$ and fitting the pilot
+    slope $\tilde{c}$ on those even pair averages. Because AV already removes the
+    odd part, $\tilde{X}(Z) = S_0 e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\,
+    Z)$ becomes an even curvature control ($\tilde{c}^\star = 2.5256$, $\rho^2 =
+    0.9235$, exact VRF $23.54\times$). Verified in Appendix~\ref{app:evenodd}
+    (Table~\ref{tab:deep_av_cv}), Pilot-Split Deep AV$\to$CV jumps to
+    $14.58\times$ VRF ($20.79\times$ WNE) at $M=1$ and $37.68\times$ VRF
+    ($55.94\times$ WNE) at $M=20$ while remaining strictly unbiased ($|z| \le
+    0.71$).
+  \item \textbf{Deep Out-of-the-Money Correlation Collapse.} Sweeping the strike
+    $K \in \{80, 100, \allowbreak 120, \allowbreak 140, \allowbreak 150,
+    \allowbreak 160\}$ reduces the positive-exposure probability $P(S_T > K)$ from
+    $87.8\%$ to $1.1\%$ and collapses $\rho_{XY}^2$ from $0.980$ ($40.7\times$
+    Pilot-Split VRF at $K=80$) down to $0.144$ at $K=150$ and $0.081$ at $K=160$.
+    At $K=150$ ($N=512$), Pilot-Split CV has variance ratio $1.12$ (VRF
+    $0.89\times$), slightly worse than plain MC because the $10\%$ pilot overhead
+    outweighs $\rho_{XY}^2 = 0.144$: when nearly $98\%$ of simulated payoffs are
+    zero, no linear control can extract strong correlation. Addressing that
+    sparsity calls for \emph{importance sampling} \cite{glasserman2003,owen2013}:
+    instead of sampling $Z \sim \mathcal{N}(0, 1)$ where almost every draw misses
+    the positive region, we sample from a shifted normal $Z \sim \mathcal{N}(\theta,
+    1)$ centered in the $S_T > K$ tail, and multiply each payoff by the density
+    ratio $W(Z) = \phi(Z)/\phi(Z - \theta) = \exp(-\theta Z + \tfrac{1}{2}\theta^2)$
+    so the shifted density cancels inside the expectation integral and the
+    estimator remains exact and unbiased. Choosing $\theta$ to center on the mode
+    of $Y(z)\phi(z)$ via a 1D root solve without Black-Scholes
+    (Appendix~\ref{app:is}, Table~\ref{tab:is}) lifts the positive-exposure hit
+    rate at $N=512$ from $2.40\%$ to $66.75\%$ at $K=150$ ($83.58\times$ VRF,
+    $67.11\times$ WNE) and from $1.07\%$ to $65.05\%$ at $K=160$ ($165.27\times$
+    VRF, $131.89\times$ WNE).
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering
+\renewcommand{\arraystretch}{1.05}
+\caption{Algorithmic comparison of Monte Carlo variance-reduction methods for
+  counterparty exposure.}
+\label{tab:compare}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lllc>{\raggedright\arraybackslash}p{4.0cm}@{}}
+\toprule
+Method & Extra Assumption & Time & $M=20$ WNE & Primary Failure Mode \\
+\midrule
+Plain MC & Finite variance & $\Theta(MN)$ & $1.00\times$ & Slow $O(N^{-1/2})$ convergence \\
+Antithetic (AV) & Monotone in $Z$ & $\Theta(MN)$ (half RNG) & $2.86\times$ & Symmetric/even payoffs ($1.81\times$ var) \\
+Pilot-Split CV & Correlated $X$, known $\E[X]$ & $\Theta(MN)$ & $8.64\times$ & Weak $\rho^2$ (deep OTM) or $c > 2c^\star$ \\
+Naive AV + CV (Pilot) & Unpaired slope on pairs & $\Theta(MN)$ (half RNG) & $6.61\times$ & Even convex residual ($\rho = +0.951$) \\
+Deep AV$\to$CV (Pilot) & Pair-regressed $\tilde{X}, \tilde{Y}$ & $\Theta(MN)$ (half RNG) & $55.94\times$ & Weak even curvature / tiny $N_0/2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\FloatBarrier
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Estimating counterparty Credit Valuation Adjustment reduces to an outer
+deterministic sum over $M$ evaluation dates and an inner Monte Carlo expectation
+at each date, scaling as $\Theta(MN)$ (or $\Theta(MNL)$ under nested inner
+pricing). Variance reduction keeps the $O(N^{-1/2})$ convergence rate while
+shrinking the numerator $\sigma_Y$ at low computational cost. On our seasoned
+forward benchmark, Pilot-Split Control Variates (regressing exposure onto the
+centered discounted stock $X_k - S_0$ using an independent $\approx 10\%$ pilot
+batch) achieves $4.75\times$ VRF ($4.44\times$ WNE) at $M=1$ and $9.24\times$ VRF
+($8.64\times$ WNE at $N=512$) on the 20-date CVA grid while remaining strictly
+unbiased. Our failure-mode experiments also pin down where each technique breaks:
+Control Variates overcorrect above $2c^\star$ and lose power in deep
+out-of-the-money tails (where mean-shifted importance sampling reaches
+$83.58\times$ to $165.27\times$ VRF), Antithetic Variates inflate variance
+($1.81\times$) on symmetric exposures, and naive unpaired-slope AV + CV hurts on
+convex exposures because the linear control leaves an almost purely even V-shaped
+residual. Yet pairing first and re-fitting the control slope on the even pair
+averages (Deep AV$\to$CV) turns that interaction into a curvature control,
+achieving $20.79\times$ WNE ($M=1$) and $55.94\times$ WNE ($M=20$). Selecting an
+estimator therefore comes down to the geometry of the exposure: Deep AV$\to$CV or
+Pilot-Split CV for correlated in-the-money and at-the-money contracts (or
+same-batch OLS for standalone large-$N$ runs), standalone AV only when the target
+is monotone in $Z$, and importance sampling when positive exposure is a rare
+event.
+
+\clearpage
+\appendix
+\begin{center}
+  {\Large\bfseries Appendix}
+\end{center}
+\vspace{-4pt}
+\noindent\rule{\linewidth}{0.6pt}
+\vspace{2pt}
+
+\section{Self-Contained Mathematical Proofs}
+\label{app:proofs}
+
+\subsection{Known Control Mean via the Gaussian MGF}
+\label{app:mgf}
+For $Z \sim \mathcal{N}(0, 1)$ and any $a \in \R$, completing the square gives
+\[
+  \E[e^{aZ}] = \frac{1}{\sqrt{2\pi}} \int_{-\infty}^{\infty} e^{az - z^2/2}\,dz
+             = e^{a^2/2} \frac{1}{\sqrt{2\pi}} \int_{-\infty}^{\infty} e^{-(z-a)^2/2}\,dz
+             = e^{a^2/2}.
+\]
+Substituting $X_k = e^{-r t_k} S_{t_k} = S_0 \exp(-\tfrac{1}{2}\sigma^2 t_k +
+\sigma\sqrt{t_k}\,Z)$ with $a = \sigma\sqrt{t_k}$ yields $\E[X_k] = \allowbreak
+S_0 e^{-\frac{1}{2}\sigma^2 t_k} \allowbreak e^{+\frac{1}{2}\sigma^2 t_k} = S_0$
+at every date $t_k$.
+
+\subsection{Optimal Control Multiplier and Variance Parabola}
+\label{app:cv}
+\begin{proposition}
+Let $(X, Y)$ have finite second moments with $\Var(X) > 0$ and $\Var(Y) > 0$, and
+define $Y(c) = Y - c(X - \E[X])$. Then $\E[Y(c)] = \E[Y]$ for every $c \in \R$,
+$\Var(Y(c))$ is minimized at $c^\star = \Cov(X, Y)/\Var(X)$ with minimum variance
+$\Var(Y)(1 - \rho_{XY}^2)$, and $\Var(Y(c)) < \Var(Y)$ if and only if $c$ lies
+strictly between $0$ and $2c^\star$.
+\end{proposition}
+\begin{proof}
+Expanding $\Var(Y(c)) = \Var(Y) - 2c\,\Cov(X,Y) + c^2\Var(X)$ gives a strictly
+convex quadratic in $c$. Setting $\frac{d}{dc}\Var(Y(c)) = -2\Cov(X,Y) + 2c\Var(X)
+= 0$ yields $c^\star = \Cov(X,Y)/\Var(X)$. Substituting $c^\star$ back gives
+\[
+  \Var(Y(c^\star)) = \Var(Y) - \frac{\Cov(X,Y)^2}{\Var(X)} = \Var(Y)\!\left(1 - \rho_{XY}^2\right).
+\]
+Finally, $\Var(Y(c)) - \Var(Y) = c\big(c\,\Var(X) - 2\Cov(X,Y)\big) = c\,\Var(X)(c
+- 2c^\star)$, which is negative if and only if $c$ lies strictly between $0$ and
+$2c^\star$.
+\end{proof}
+
+\subsection{Pilot-Split Unbiasedness vs.\ Same-Batch OLS Bias}
+\label{app:bias}
+Let $\mathcal{P} = \{(X_i^{(0)}, Y_i^{(0)})\}_{i=1}^{N_0}$ be the pilot batch and
+$\mathcal{E} = \{(X_i, Y_i)\}_{i=1}^{N_1}$ be an independent estimation batch,
+with $\hat{c} = \hat{c}(\mathcal{P})$ computed solely from $\mathcal{P}$. For the
+forward exposure $Y = \max(X - DK, 0)$, the map $x \mapsto \max(x - DK, 0)$ is
+non-decreasing and $1$-Lipschitz, so every pilot pair $(i, j)$ satisfies
+\[
+  0 \le \big(X_i^{(0)} - X_j^{(0)}\big)\big(Y_i^{(0)} - Y_j^{(0)}\big) \le \big(X_i^{(0)} - X_j^{(0)}\big)^2.
+\]
+Summing over all $1 \le i < j \le N_0$ and dividing by $N_0$ gives $0 \le S_{XY}
+\le S_{XX}$, where $S_{XY} = \sum_{i=1}^{N_0}(X_i^{(0)} - \bar{X}^{(0)})(Y_i^{(0)}
+- \bar{Y}^{(0)})$ and $S_{XX} = \sum_{i=1}^{N_0}(X_i^{(0)} - \bar{X}^{(0)})^2$.
+Together with Algorithm~\ref{alg:pilot}'s fallback $\hat{c} = 0$ when $S_{XX} =
+0$, this guarantees $0 \le \hat{c} \le 1$ deterministically and hence
+$\E[|\hat{c}|] \le 1 < \infty$ unconditionally. By the law of total expectation
+and independence of $\mathcal{P}$ and $\mathcal{E}$,
+\[
+  \E[\hat{\mu}_{\mathrm{pilot}}] = \E[\bar{Y}] - \E\!\left[\E\!\left[\hat{c}(\bar{X} - S_0) \mid \mathcal{P}\right]\right]
+  = \E[Y] - \E\!\left[\hat{c}\,\E[\bar{X} - S_0]\right] = \E[Y].
+\]
+When $\hat{c}_{\mathrm{OLS}}$ is instead computed on the same batch as $(\bar{X},
+\bar{Y})$,
+\[
+  \E[\hat{\mu}_{\mathrm{OLS}}] - \E[Y] = -\E[\hat{c}_{\mathrm{OLS}}(\bar{X} - S_0)] = -\Cov(\hat{c}_{\mathrm{OLS}}, \bar{X}).
+\]
+Because $Y = e^{-rT}\max(S_T - K, 0)$ is convex in $X$, batches with an unusually
+high $\bar{X}$ contain more points in the steep in-the-money region (slope $1$)
+and fewer points on the flat zero region (slope $0$), so $\hat{c}_{\mathrm{OLS}}$
+is positively correlated with $\bar{X}$ ($\Cov(\hat{c}_{\mathrm{OLS}}, \bar{X}) >
+0$). By a first-order Taylor expansion of the ratio $\hat{c}_{\mathrm{OLS}} =
+S_{XY}/S_{XX}$, $\Cov(\hat{c}_{\mathrm{OLS}}, \bar{X}) = O(1/N)$, explaining both
+the negative sign and the $O(1/N)$ halving observed in
+Section~\ref{sec:experiments} ($-\$0.517 \to -\$0.240 \to -\$0.126$ across $N =
+16, 32, 64$).
+
+\subsection{Even/Odd Decomposition of Antithetic Covariance}
+\label{app:evenodd}
+\begin{theorem}
+Let $Z \sim \mathcal{N}(0, 1)$ and let $g: \R \to \R$ satisfy $\E[g(Z)^2] <
+\infty$. Decompose $g$ into its even and odd parts, $g_{\mathrm{even}}(z) =
+\tfrac{1}{2}(g(z) + g(-z))$ and $g_{\mathrm{odd}}(z) = \tfrac{1}{2}(g(z) -
+g(-z))$. Then
+\[
+  \Cov(g(Z), g(-Z)) = \Var(g_{\mathrm{even}}(Z)) - \Var(g_{\mathrm{odd}}(Z)).
+\]
+At equal evaluation budget $N$, Antithetic Variates reduces variance if and only
+if $\Var(g_{\mathrm{odd}}(Z)) > \Var(g_{\mathrm{even}}(Z))$.
+\end{theorem}
+\begin{proof}
+Since $Z \stackrel{d}{=} -Z$, we have $\E[g_{\mathrm{odd}}(Z)] = 0$ and
+$\E[g_{\mathrm{even}}(Z) g_{\mathrm{odd}}(Z)] = 0$, so $g_{\mathrm{even}}(Z)$ and
+$g_{\mathrm{odd}}(Z)$ are uncorrelated and $\Var(g(Z)) =
+\Var(g_{\mathrm{even}}(Z)) + \Var(g_{\mathrm{odd}}(Z))$. Writing $g(Z) =
+g_{\mathrm{even}}(Z) + g_{\mathrm{odd}}(Z)$ and $g(-Z) = g_{\mathrm{even}}(Z) -
+g_{\mathrm{odd}}(Z)$ gives
+\[
+  \Cov(g(Z), g(-Z)) = \Cov(g_{\mathrm{even}} + g_{\mathrm{odd}},\, g_{\mathrm{even}} - g_{\mathrm{odd}})
+  = \Var(g_{\mathrm{even}}(Z)) - \Var(g_{\mathrm{odd}}(Z)).
+\]
+Over $N/2$ independent mirrored pairs ($N$ total evaluations), each pair average
+equals $g_{\mathrm{even}}(Z_j)$, so AV beats plain MC at equal evaluation count if
+and only if
+\[
+  \Var(\hat{\mu}_{\mathrm{AV}}) = \frac{2}{N}\Var(g_{\mathrm{even}}) < \frac{1}{N}\big(\Var(g_{\mathrm{even}}) + \Var(g_{\mathrm{odd}})\big) = \Var(\hat{\mu}_{\mathrm{MC}}),
+\]
+which holds if and only if $\Var(g_{\mathrm{odd}}) > \Var(g_{\mathrm{even}})$.
+\end{proof}
+This theorem accounts for both AV failure modes in Section~\ref{sec:failure}: (i)
+for the bilateral exposure $Y_{\mathrm{sym}} = e^{-rT}|S_T - K|$,
+$g_{\mathrm{even}}$ dominates $g_{\mathrm{odd}}$, giving $\rho_{\mathrm{anti}} =
++0.7974$; (ii) for the control-variate residual $h(Z) = Y(Z) - c^\star(X(Z) -
+S_0)$, subtracting the linear control removes almost all of the odd component,
+leaving $\Var(h_{\mathrm{even}}) \gg \Var(h_{\mathrm{odd}})$ and $\rho(h(Z),
+h(-Z)) = +0.9512$.
+
+\textbf{Deep (Pair-Regressed) AV$\to$CV Composability.}
+For any fixed single-path slope $c$, linearity implies $\tfrac{1}{2}(h(Z)+h(-Z)) =
+\tilde{Y}(Z) - c(\tilde{X}(Z) - S_0)$, where $\tilde{Y}(Z) =
+\tfrac{1}{2}(Y(Z)+Y(-Z))$ and $\tilde{X}(Z) = \tfrac{1}{2}(X(Z)+X(-Z)) = S_0
+e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\, Z)$ still satisfy $\E[\tilde{X}]
+= S_0$. Because AV removes the odd components of both $X$ and $Y$, re-optimizing
+the control slope directly on the \emph{even} pair averages $(\tilde{X},
+\tilde{Y})$ turns $\tilde{X}$ into an even curvature control. On the baseline
+forward ($S_0 = K = 100$, $r = 0.03$, $\sigma = 0.20$, $T = 1$), exact quadrature
+gives $\tilde{c}^\star = \Cov(\tilde{X}, \tilde{Y})/\Var(\tilde{X}) = 2.5256$,
+$\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$, and equal-budget variance reduction
+$\Var(Y) / [2\Var(\tilde{Y})(1 - \rho^2(\tilde{X}, \tilde{Y}))] = 23.54\times$.
+Because $d_2 = 0.05 > 0$, the map $\tilde{x} \mapsto \tilde{y}(\tilde{x})$
+is non-decreasing with slope $1$ on $|Z| < d_2$ and $(1 - e^{-2\sigma\sqrt{T}|Z|})^{-1}
+\le (1 - e^{-2\sigma\sqrt{T}d_2})^{-1} < \infty$ on $|Z| > d_2$, so the paired
+pilot slope satisfies $0 \le \tilde{c} \le L < \infty$ deterministically and
+Pilot-Split Deep AV$\to$CV remains strictly unbiased. Table~\ref{tab:deep_av_cv}
+verifies these gains at equal budget $N=512$ ($N_0=52$ as 26 pairs, $N_1=460$ as
+230 pairs, dedicated RNG seed, 9-round interleaved timing) on both $M=1$ and
+$M=20$.
+
+\begin{table}[!htbp]
+\centering
+\renewcommand{\arraystretch}{1.05}
+\caption{Naive (unpaired-slope) vs.\ Deep (pair-regressed) AV$\to$CV at equal
+  evaluation budget $N=512$ ($N_0=52$, $N_1=460$). At $M=1$, exact analytical Deep
+  AV$\to$CV VRF is $23.54\times$ ($\tilde{c}^\star = 2.5256$,
+  $\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$).}
+\label{tab:deep_av_cv}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Grid & Method & RMSE (\$) & VRF & WNE & Time (ms/1k) & Bias $z$ \\
+\midrule
+$M=1$ ($R=4{,}000$) & Plain MC & 0.62117 & $1.00\times$ & $1.00\times$ & 14.09 & $+0.83$ \\
+ & Naive AV + CV (Pilot) & 0.37842 & $2.69\times$ & $3.88\times$ & 9.79 & $-0.65$ \\
+ & CV (Pilot-Split) & 0.27695 & $5.03\times$ & $4.82\times$ & 14.72 & $+1.13$ \\
+ & \textbf{Deep AV$\to$CV (Pilot)} & \textbf{0.16269} & \textbf{14.58$\times$} & \textbf{20.79$\times$} & \textbf{9.88} & \textbf{$+$0.44} \\
+ & Deep AV$\to$CV (Oracle $\tilde{c}^\star$) & 0.12964 & $22.96\times$ & $33.59\times$ & 9.63 & $-0.33$ \\
+\midrule
+$M=20$ ($R=2{,}000$) & Plain MC & 0.05055 & $1.00\times$ & $1.00\times$ & 327.37 & $+2.13$ \\
+ & Naive AV + CV (Pilot) & 0.02276 & $4.92\times$ & $6.72\times$ & 239.72 & $+0.91$ \\
+ & CV (Pilot-Split) & 0.01682 & $9.01\times$ & $8.29\times$ & 355.58 & $+0.81$ \\
+ & \textbf{Deep AV$\to$CV (Pilot)} & \textbf{0.00823} & \textbf{37.68$\times$} & \textbf{55.94$\times$} & \textbf{220.51} & \textbf{$+$0.71} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Exact Black-Scholes Verification Moments}
+\label{app:bs}
+Under Eq.~\eqref{eq:gbm}, $S_T > K \iff Z > -d_2$, where $d_1 = \frac{\ln(S_0/K) +
+(r + \sigma^2/2)T}{\sigma\sqrt{T}}$ and $d_2 = d_1 - \sigma\sqrt{T}$
+\cite{black1973}. Writing $D = e^{-rT}$ and completing the square in the Gaussian
+density gives $\E[(DS_T)^m \mathbf{1}_{S_T > K}] = S_0^m
+e^{\frac{1}{2}m(m-1)\sigma^2 T} \Phi(d_2 + m\sigma\sqrt{T})$ for $m \in \{0, 1,
+2\}$, where $\Phi$ is the standard normal CDF. Therefore:
+\begin{align*}
+  \E[Y] &= S_0 \Phi(d_1) - DK\,\Phi(d_2), \qquad
+  \Var(X) = S_0^2(e^{\sigma^2 T} - 1), \\
+  \E[XY] &= S_0^2 e^{\sigma^2 T}\Phi(d_1 + \sigma\sqrt{T}) - DK S_0\,\Phi(d_1), \\
+  \E[Y^2] &= S_0^2 e^{\sigma^2 T}\Phi(d_1 + \sigma\sqrt{T}) - 2DK S_0\,\Phi(d_1) + (DK)^2 \Phi(d_2).
+\end{align*}
+For $S_0 = K = 100$, $r = 0.03$, $\sigma = 0.20$, $T = 1$, these yield $\E[Y] =
+9.413403$, $\Var(Y) = 199.116960$, $\Var(X) = 408.107742$, $\Cov(X,Y) =
+259.908312$, $c^\star = 0.636862$, and $\rho_{XY}^2 = 0.831299$.
+
+\subsection{Importance Sampling for Deep Out-of-the-Money Tail Exposure}
+\label{app:is}
+When $K \gg S_0$, positive exposure $S_T > K$ occurs only in the upper tail $Z >
+-d_2$, so most plain Monte Carlo draws return zero and linear control variates
+lose correlation ($\rho_{XY}^2 \le 0.144$ for $K \ge 150$). Exponential tilting
+shifts the Gaussian mean from $0$ to $\theta > 0$ by drawing $Z = \tilde{Z} +
+\theta$ with $\tilde{Z} \sim \mathcal{N}(0, 1)$ under measure $P_\theta$ (density
+$\phi(z - \theta)$) and weighting each payoff by the likelihood ratio
+\[
+  W(z; \theta) = \frac{\phi(z)}{\phi(z - \theta)} = \frac{e^{-z^2/2}}{e^{-(z - \theta)^2/2}} = \exp\!\left(-\theta z + \tfrac{1}{2}\theta^2\right).
+\]
+Unbiasedness holds for every $\theta \in \R$ because the densities cancel exactly:
+\[
+  \E_\theta\!\left[Y(Z) W(Z; \theta)\right]
+  = \int_{-\infty}^{\infty} Y(z)\,\frac{\phi(z)}{\phi(z - \theta)}\,\phi(z - \theta)\,dz
+  = \int_{-\infty}^{\infty} Y(z)\,\phi(z)\,dz
+  = \E_0[Y(Z)],
+\]
+with exact variance $\Var_\theta(Y(Z)W(Z;\theta)) = \E_0\!\left[Y(Z)^2
+\exp(-\theta Z + \tfrac{1}{2}\theta^2)\right] - \E_0[Y(Z)]^2$. To select $\theta$
+without Black-Scholes, we center the tilted distribution at the mode of
+$Y(z)\phi(z)$ by setting $\frac{d}{dz}\bigl[\ln(S_T(z) - K) - \allowbreak
+\tfrac{1}{2}z^2\bigr] = 0$, yielding the 1D Glasserman saddlepoint shift equation
+\cite{glasserman2003,owen2013}:
+\begin{equation}
+  \frac{\sigma\sqrt{T}\,S_T(\theta)}{S_T(\theta) - K} = \theta, \qquad \theta > -d_2.
+  \label{eq:saddle}
+\end{equation}
+The left-hand side decreases strictly from $+\infty$ to $\sigma\sqrt{T}$ on
+$(-d_2, \infty)$, so Eq.~\eqref{eq:saddle} has a unique root solved in $O(1)$ time
+via Brent's method ($\theta^\star = 2.4104$ at $K=150$; $\theta^\star = 2.6868$ at
+$K=160$). Table~\ref{tab:is} benchmarks Plain MC, AV, Pilot-Split CV, and
+Importance Sampling at $N=512$ ($R=4{,}000$ independent runs, exposure-only
+9-round interleaved timing). Empirical VRFs ($83.58\times$ at $K=150$,
+$165.27\times$ at $K=160$) match exact quadrature predictions ($85.04\times$ and
+$167.75\times$) with unbiased estimates ($|z| < 2$).
+
+\begin{table}[!htbp]
+\centering
+\caption{Deep out-of-the-money Importance Sampling verification ($S_0=100$,
+  $r=0.03$, $\sigma=0.20$, $T=1$, $N=512$, $R=4{,}000$). Exact $\E[Y]$ equals
+  $\$0.28178$ ($K=150$) and $\$0.12130$ ($K=160$); exact IS VRF is $85.04\times$
+  ($K=150$) and $167.75\times$ ($K=160$).}
+\label{tab:is}
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Strike & Method & Hit Rate & RMSE (\$) & VRF & WNE & Bias $z$ \\
+\midrule
+$K=150$ & Plain MC & $2.40\%$ & 0.11115 & $1.00\times$ & $1.00\times$ & $+0.05$ \\
+($\E[Y]=\$0.28178$, & Antithetic (AV) & $2.40\%$ & 0.10988 & $1.02\times$ & $1.67\times$ & $-1.66$ \\
+$\theta^\star = 2.4104$) & CV (Pilot-Split) & $2.40\%$ & 0.11793 & $0.89\times$ & $0.83\times$ & $-0.99$ \\
+ & \textbf{Importance Sampling} & \textbf{66.75\%} & \textbf{0.01216} & \textbf{83.58$\times$} & \textbf{67.11$\times$} & \textbf{$-$0.90} \\
+\midrule
+$K=160$ & Plain MC & $1.07\%$ & 0.07136 & $1.00\times$ & $1.00\times$ & $+0.51$ \\
+($\E[Y]=\$0.12130$, & Antithetic (AV) & $1.07\%$ & 0.07205 & $0.98\times$ & $1.63\times$ & $-0.24$ \\
+$\theta^\star = 2.6868$) & CV (Pilot-Split) & $1.07\%$ & 0.08266 & $0.75\times$ & $0.72\times$ & $-1.30$ \\
+ & \textbf{Importance Sampling} & \textbf{65.05\%} & \textbf{0.00555} & \textbf{165.27$\times$} & \textbf{131.89$\times$} & \textbf{$+$1.92} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Reproducibility and Presentation Reconciliation}
+\label{app:repro}
+
+\textbf{Reconciling the December 2 Presentation and This Report.}
+The live presentation used a single-date ($M=1$) browser demo
+(\texttt{assets/model.js} in \texttt{monte-carlo-simulations/}) to illustrate the
+control-variate mechanism visually, displaying the exact population slope $c^\star
+= 0.6369$ on two deterministic 64-scenario batches: (1) \texttt{seed=353092},
+whose raw averages $\bar{X} = \$104.00$ and $\bar{Y} = \$12.00$ adjusted to
+$\$9.45$; and (2) \texttt{seed=0x9c24d381}, whose Scenario~\#14 had $X_{14} =
+\$109.32$ ($+\$9.32$ above $\$100$), $Y_{14} = \$12.28$, adjustment $0.6369 \times
+9.32 = \$5.94$, and $Y_{14}^{\mathrm{CV}} = \$6.34$. This report reproduces both
+presentation checks exactly in \texttt{results.json}, provides a full algorithmic
+exposition, and extends the study in three ways: (i) replacing the oracle slope
+with an unbiased Pilot-Split estimator $\hat{c}$ inside an equal-budget comparison
+($N = N_0 + N_1$), (ii) scaling to a 20-date CVA grid ($M=20$) with wall-clock
+timing, and (iii) analyzing finite-sample OLS bias and the AV+CV non-composability
+effect on convex exposures.
+Animated versions of the single-date figures remain available under
+\texttt{monte-carlo-simulations/} and \texttt{monte-carlo-animations/} in the
+public repository.
+
+\textbf{Exact Reproduction Commands.}
+All source code, verified outputs, figures, and presentation animations are
+archived at
+\href{https://github.com/ARelaxedScholar/cva-monte-carlo-variance-reduction}{\texttt{github.com/ARelaxedScholar/cva-monte-carlo-variance-reduction}}.
+Every numerical table and figure in this report is generated deterministically
+from two standalone Python scripts in \texttt{report/} (Python 3 with NumPy,
+SciPy, and Matplotlib):
+{\footnotesize
+\begin{verbatim}
+  python3 report/experiments.py        # writes all verified metrics to report/results.json
+  python3 report/generate_figures.py   # builds fig1_worked_cv.pdf .. fig3_failure_modes.pdf
+  tectonic report/report.tex           # compiles report/report.pdf
+\end{verbatim}
+}
+
+\begin{thebibliography}{9}
+\small
+\bibitem{glasserman2003}
+P.~Glasserman, \emph{Monte Carlo Methods in Financial Engineering}. Springer, New
+York, 2003.
+
+\bibitem{owen2013}
+A.~B.~Owen, \emph{Monte Carlo Theory, Methods and Examples}. Stanford University,
+2013.
+
+\bibitem{gregory2015}
+J.~Gregory, \emph{The xVA Challenge: Counterparty Credit Risk, Funding,
+Collateral, and Capital}, 3rd ed. Wiley, 2015.
+
+\bibitem{basel2020}
+Basel Committee on Banking Supervision, \emph{Basel Framework, MAR50.32: Credit
+Valuation Adjustment Risk}. Bank for International Settlements, 2020.
+
+\bibitem{black1973}
+F.~Black and M.~Scholes, ``The pricing of options and corporate liabilities,''
+\emph{Journal of Political Economy}, vol.~81, no.~3, pp.~637--654, 1973.
+
+\bibitem{broadie2011}
+M.~Broadie, Y.~Du, and C.~C.~Moallemi, ``Efficient risk estimation via nested
+sequential simulation,'' \emph{Management Science}, vol.~57, no.~6,
+pp.~1172--1194, 2011.
+\end{thebibliography}
+
+\section*{AI Tool Acknowledgments}
+Per the CSI 4103 syllabus policy, AI coding and writing assistants were used
+during this project. Claude Opus (Anthropic), OpenAI Codex, and Google Gemini
+assisted with structuring the simulation scripts, verifying analytical derivations
+and numerical cross-checks, generating Matplotlib figure code, and reviewing prose
+clarity and formatting. All mathematical proofs, experimental designs, code
+execution, and reported numerical results were independently verified by the
+author.
+
+\end{document}
