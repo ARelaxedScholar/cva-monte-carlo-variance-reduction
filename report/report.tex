@@ -810,9 +810,13 @@ For any fixed single-path slope $c$, linearity implies $\tfrac{1}{2}(h(Z)+h(-Z))
 \tilde{Y}(Z) - c(\tilde{X}(Z) - S_0)$, where $\tilde{Y}(Z) =
 \tfrac{1}{2}(Y(Z)+Y(-Z))$ and $\tilde{X}(Z) = \tfrac{1}{2}(X(Z)+X(-Z)) = S_0
 e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\, Z)$ still satisfy $\E[\tilde{X}]
-= S_0$. Because AV removes the odd components of both $X$ and $Y$, re-optimizing
-the control slope directly on the \emph{even} pair averages $(\tilde{X},
-\tilde{Y})$ turns $\tilde{X}$ into an even curvature control. On the baseline
+= S_0$. Because AV is a fixed, parameter-free projection onto the even subspace
+whereas CV is adaptive (optimizing a free slope), order affects re-optimized
+composition asymmetrically: applying AV first eliminates the odd components of
+both $X$ and $Y$ so the subsequent regression adapts $\tilde{c}$ to the remaining
+even curvature (turning $\tilde{X}$ into an even curvature control), whereas
+applying CV first spends its single slope on the odd trend and leaves AV with no
+free parameter to cancel the even residual. On the baseline
 forward ($S_0 = K = 100$, $r = 0.03$, $\sigma = 0.20$, $T = 1$), exact quadrature
 gives $\tilde{c}^\star = \Cov(\tilde{X}, \tilde{Y})/\Var(\tilde{X}) = 2.5256$,
 $\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$, and equal-budget variance reduction
