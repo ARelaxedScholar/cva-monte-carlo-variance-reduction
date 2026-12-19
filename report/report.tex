@@ -602,10 +602,14 @@ composition.
     standalone CV led us to the standard pair-regressed (\emph{deep}) composition
     \cite{glasserman2003,owen2013}: pairing paths \emph{first} into $(\tilde{X},
     \tilde{Y}) = \tfrac{1}{2}(X(Z) + X(-Z),\, Y(Z) + Y(-Z))$ and fitting the pilot
-    slope $\tilde{c}$ on those even pair averages. Because AV already removes the
-    odd part, $\tilde{X}(Z) = S_0 e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\,
-    Z)$ becomes an even curvature control ($\tilde{c}^\star = 2.5256$, $\rho^2 =
-    0.9235$, exact VRF $23.54\times$). Verified in Appendix~\ref{app:evenodd}
+    slope $\tilde{c}$ on those even pair averages. Because AV is parameter-free
+    and kills the odd part first, the adaptive CV regression re-optimizes
+    $\tilde{c}$ on the leftover even curvature ($\tilde{X}(Z) = S_0
+    e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\, Z)$, giving $\tilde{c}^\star
+    = 2.5256$, $\rho^2 = 0.9235$, exact VRF $23.54\times$); the reverse order
+    (CV$\to$AV) cannot adapt because CV spends its single slope on the odd trend
+    and leaves AV with no free parameter for the even residual. Verified in
+    Appendix~\ref{app:evenodd}
     (Table~\ref{tab:deep_av_cv}), Pilot-Split Deep AV$\to$CV jumps to
     $14.58\times$ VRF ($20.79\times$ WNE) at $M=1$ and $37.68\times$ VRF
     ($55.94\times$ WNE) at $M=20$ while remaining strictly unbiased ($|z| \le
