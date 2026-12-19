@@ -822,7 +822,8 @@ composition asymmetrically: applying AV first eliminates the odd components of
 both $X$ and $Y$ so the subsequent regression adapts $\tilde{c}$ to the remaining
 even curvature (turning $\tilde{X}$ into an even curvature control), whereas
 applying CV first spends its single slope on the odd trend and leaves AV with no
-free parameter to cancel the even residual. On the baseline
+free parameter to cancel the even residual (making CV$\to$AV algebraically
+equivalent to our unpaired-slope Naive AV+CV). On the baseline
 forward ($S_0 = K = 100$, $r = 0.03$, $\sigma = 0.20$, $T = 1$), exact quadrature
 gives $\tilde{c}^\star = \Cov(\tilde{X}, \tilde{Y})/\Var(\tilde{X}) = 2.5256$,
 $\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$, and equal-budget variance reduction
@@ -839,10 +840,10 @@ $M=20$.
 \begin{table}[!htbp]
 \centering
 \renewcommand{\arraystretch}{1.05}
-\caption{Naive (unpaired-slope) vs.\ Deep (pair-regressed) AV$\to$CV at equal
-  evaluation budget $N=512$ ($N_0=52$, $N_1=460$). At $M=1$, exact analytical Deep
-  AV$\to$CV VRF is $23.54\times$ ($\tilde{c}^\star = 2.5256$,
-  $\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$).}
+\caption{Naive AV+CV (unpaired-slope, equivalent to CV$\to$AV) vs.\ Deep
+  (pair-regressed) AV$\to$CV at equal evaluation budget $N=512$ ($N_0=52$,
+  $N_1=460$). At $M=1$, exact analytical Deep AV$\to$CV VRF is $23.54\times$
+  ($\tilde{c}^\star = 2.5256$, $\rho^2(\tilde{X}, \tilde{Y}) = 0.9235$).}
 \label{tab:deep_av_cv}
 \footnotesize
 \setlength{\tabcolsep}{5pt}
@@ -851,13 +852,13 @@ $M=20$.
 Grid & Method & RMSE (\$) & VRF & WNE & Time (ms/1k) & Bias $z$ \\
 \midrule
 $M=1$ ($R=4{,}000$) & Plain MC & 0.62117 & $1.00\times$ & $1.00\times$ & 14.09 & $+0.83$ \\
- & Naive AV + CV (Pilot) & 0.37842 & $2.69\times$ & $3.88\times$ & 9.79 & $-0.65$ \\
+ & Naive AV+CV (CV$\to$AV) & 0.37842 & $2.69\times$ & $3.88\times$ & 9.79 & $-0.65$ \\
  & CV (Pilot-Split) & 0.27695 & $5.03\times$ & $4.82\times$ & 14.72 & $+1.13$ \\
  & \textbf{Deep AV$\to$CV (Pilot)} & \textbf{0.16269} & \textbf{14.58$\times$} & \textbf{20.79$\times$} & \textbf{9.88} & \textbf{$+$0.44} \\
  & Deep AV$\to$CV (Oracle $\tilde{c}^\star$) & 0.12964 & $22.96\times$ & $33.59\times$ & 9.63 & $-0.33$ \\
 \midrule
 $M=20$ ($R=2{,}000$) & Plain MC & 0.05055 & $1.00\times$ & $1.00\times$ & 327.37 & $+2.13$ \\
- & Naive AV + CV (Pilot) & 0.02276 & $4.92\times$ & $6.72\times$ & 239.72 & $+0.91$ \\
+ & Naive AV+CV (CV$\to$AV) & 0.02276 & $4.92\times$ & $6.72\times$ & 239.72 & $+0.91$ \\
  & CV (Pilot-Split) & 0.01682 & $9.01\times$ & $8.29\times$ & 355.58 & $+0.81$ \\
  & \textbf{Deep AV$\to$CV (Pilot)} & \textbf{0.00823} & \textbf{37.68$\times$} & \textbf{55.94$\times$} & \textbf{220.51} & \textbf{$+$0.71} \\
 \bottomrule
