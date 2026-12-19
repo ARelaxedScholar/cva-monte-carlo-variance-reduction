@@ -1498,6 +1498,19 @@ def main() -> None:
                   f"RMSE={m['rmse']:.6f}, VRF={m['vrf_vs_plain']:.2f}x, "
                   f"ms/1k={m['ms_per_1000_runs']:.2f}, WNE={m['work_norm_eff']:.2f}x")
 
+    deep = exp3["deep_av_cv"]
+    ex = deep["exact_m1"]
+    print(f"\n=== EXP 3E NAIVE vs. DEEP (PAIR-REGRESSED) AV->CV (N={deep['N']}) ===")
+    print(f"  Exact M=1: c_tilde*={ex['c_tilde_star']:.4f}, rho_tilde^2={ex['rho_tilde_sq']:.4f}, "
+          f"exact VRF={ex['exact_vrf_deep_oracle']:.2f}x")
+    for label in ["m1", "m20"]:
+        sec = deep[label]
+        print(f"  {label.upper()} (R={sec['R']}):")
+        for mname, m in sec["methods"].items():
+            print(f"    {mname:18s}: RMSE={m['rmse']:.5f}, VRF={m['vrf_vs_plain']:.2f}x, "
+                  f"ms/1k={m['ms_per_1000_runs']:.2f}, WNE={m['work_norm_eff']:.2f}x, "
+                  f"bias_z={m['bias_z_score']:+.2f}")
+
 
 if __name__ == "__main__":
     main()

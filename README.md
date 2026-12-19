@@ -14,12 +14,28 @@ Final project repository for **CSI 4103: Great Algorithms** (University of Ottaw
 
 ## Reproducing All Results and the PDF
 
-Requires Python 3 with `numpy`, `scipy`, and `matplotlib` (plus `tectonic` or `xelatex`/`pdflatex` to recompile the PDF):
+### Using Nix (Recommended)
+
+Enter the pinned reproducible shell (Python 3 with `numpy`, `scipy`, `matplotlib`, plus `tectonic`, `nodejs`, and `poppler-utils`):
+
+```bash
+nix develop
+```
+
+### Commands
+
+Inside `nix develop` (or any Python 3 environment with `numpy`, `scipy`, `matplotlib`, and `tectonic`):
 
 ```bash
 python3 report/experiments.py        # writes all verified metrics to report/results.json
 python3 report/generate_figures.py   # builds fig1_worked_cv.pdf .. fig3_failure_modes.pdf
 tectonic report/report.tex           # compiles report/report.pdf
+```
+
+If compiling with `pdflatex` or `xelatex` instead of `tectonic`, run from inside `report/` so relative figure paths resolve:
+
+```bash
+cd report && pdflatex report.tex && pdflatex report.tex
 ```
 
 To run the December 2 presentation model verification script (Node.js):
