@@ -548,7 +548,7 @@ composition.
 
 \begin{figure}[!htbp]
   \centering
-  \includegraphics[width=0.92\linewidth]{fig3_failure_modes.pdf}
+  \includegraphics[width=0.88\linewidth]{fig3_failure_modes.pdf}
   \caption{Empirical failure modes. (a) Control variance ratio $V(c)/V(0)$ matches
     the exact parabola, crossing break-even at $2c^\star = 1.274$ and degrading
     above it. (b) At $N=512$, AV inflates variance to $1.81\times$ on a symmetric
@@ -611,7 +611,8 @@ composition.
     e^{-\frac{1}{2}\sigma^2 T}\cosh(\sigma\sqrt{T}\, Z)$, giving $\tilde{c}^\star
     = 2.5256$, $\rho^2 = 0.9235$, exact VRF $23.54\times$), whereas CV$\to$AV
     spends its single slope on the dominant odd trend and hands AV an even
-    residual it cannot cancel. Verified in Appendix~\ref{app:evenodd}
+    residual it cannot cancel (making CV$\to$AV algebraically identical to our
+    Naive AV+CV above). Verified in Appendix~\ref{app:evenodd}
     (Table~\ref{tab:deep_av_cv}), Pilot-Split Deep AV$\to$CV jumps to
     $14.58\times$ VRF ($20.79\times$ WNE) at $M=1$ and $37.68\times$ VRF
     ($55.94\times$ WNE) at $M=20$ while remaining strictly unbiased ($|z| \le
@@ -641,7 +642,7 @@ composition.
 
 \begin{table}[!htbp]
 \centering
-\renewcommand{\arraystretch}{1.05}
+\renewcommand{\arraystretch}{1.00}
 \caption{Algorithmic comparison of Monte Carlo variance-reduction methods for
   counterparty exposure.}
 \label{tab:compare}
@@ -661,7 +662,7 @@ Deep AV$\to$CV (Pilot) & Pair-regressed $\tilde{X}, \tilde{Y}$ & $\Theta(MN)$ (h
 \end{table}
 
 \FloatBarrier
-
+\vspace{-6pt}
 \section{Conclusion}
 \label{sec:conclusion}
 
